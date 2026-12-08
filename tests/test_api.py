@@ -1,10 +1,12 @@
 """Transport and public queue contract regressions."""
 
 from copy import deepcopy
+from datetime import timedelta
 
 import pytest
 from aiohttp import ClientError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.util import dt as dt_util
 
 from custom_components.alerts_energy_outages.api import (
     AlertsEnergyApi,
@@ -17,6 +19,96 @@ async def test_dynamic_queues(hass, aioclient_mock, public_rows):
     aioclient_mock.get(API_URL, json=public_rows)
     api = AlertsEnergyApi(async_get_clientsession(hass))
     assert await api.async_get_queues(DEFAULT_OPERATOR) == ["1.1", "2.1", "60.1"]
+
+
+async def test_paginated_queues(hass, aioclient_mock, public_rows):
+    aioclient_mock.get(
+        API_URL,
+        json=public_rows[:1],
+        headers={"X-Pagination-Has-Next": "true"},
+    )
+    aioclient_mock.get(
+        f"{API_URL}?page=2",
+        json=public_rows[1:],
+        headers={"X-Pagination-Has-Next": "false"},
+    )
+
+    api = AlertsEnergyApi(async_get_clientsession(hass))
+
+    assert await api.async_get_queues(DEFAULT_OPERATOR) == [
+        "1.1",
+        "2.1",
+        "60.1",
+    ]
+    assert len(aioclient_mock.mock_calls) == 2
+
+
+@pytest.mark.parametrize("status", [429, 500])
+async def test_paginated_request_failure(hass, aioclient_mock, public_rows, status):
+    aioclient_mock.get(
+        API_URL,
+        json=public_rows[:1],
+        headers={"X-Pagination-Has-Next": "true"},
+    )
+    aioclient_mock.get(
+        f"{API_URL}?page=2",
+        status=status,
+    )
+
+    api = AlertsEnergyApi(async_get_clientsession(hass))
+
+    with pytest.raises(AlertsEnergyApiError):
+        await api.async_get_schedules()
+
+    assert len(aioclient_mock.mock_calls) == 2
+
+
+async def test_pagination_limit(hass, aioclient_mock, public_rows):
+    for page in range(1, 101):
+        url = API_URL if page == 1 else f"{API_URL}?page={page}"
+        aioclient_mock.get(
+            url,
+            json=public_rows,
+            headers={"X-Pagination-Has-Next": "true"},
+        )
+
+    api = AlertsEnergyApi(async_get_clientsession(hass))
+
+    with pytest.raises(AlertsEnergyApiError, match="API pagination limit exceeded"):
+        await api.async_get_schedules()
+
+    assert len(aioclient_mock.mock_calls) == 100
+
+
+async def test_paginated_failure_preserves_cache(
+    hass, aioclient_mock, public_rows, freezer
+):
+    aioclient_mock.get(API_URL, json=public_rows)
+
+    api = AlertsEnergyApi(async_get_clientsession(hass))
+    await api.async_get_schedules()
+    cached = api.cached_schedule("kyiv")
+
+    assert cached is not None
+
+    freezer.move_to(dt_util.utcnow() + timedelta(seconds=901))
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(
+        API_URL,
+        json=public_rows[:1],
+        headers={"X-Pagination-Has-Next": "true"},
+    )
+    aioclient_mock.get(
+        f"{API_URL}?page=2",
+        status=503,
+    )
+
+    with pytest.raises(AlertsEnergyApiError):
+        await api.async_get_schedules()
+
+    assert api.cached_schedule("kyiv") == cached
+    assert len(aioclient_mock.mock_calls) == 2
 
 
 async def test_missing_queue_is_explicit(hass, aioclient_mock, public_rows):

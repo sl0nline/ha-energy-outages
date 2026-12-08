@@ -258,12 +258,31 @@ class AlertsEnergyApi:
             return deepcopy(rows)
 
     async def _async_fetch_rows(self, path: str) -> list[dict[str, Any]]:
-        """Read a list with safe errors: never include headers, body or credentials."""
+        """Fetch and combine all API pages."""
+        rows: list[dict[str, Any]] = []
+
+        for page in range(1, 101):
+            page_rows, has_next = await self._async_fetch_page(path, page)
+            rows.extend(page_rows)
+
+            if not has_next:
+                return rows
+
+        raise AlertsEnergyApiError(
+            "API pagination limit exceeded",
+            reason="invalid",
+        )
+
+    async def _async_fetch_page(
+        self, path: str, page: int
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Fetch one API page and indicate whether another page exists."""
         from .credentials import API_KEY
 
         try:
             async with self._session.get(
                 f"{API_BASE_URL}/{path}",
+                params={"page": page} if page > 1 else None,
                 headers={
                     "Accept": "application/json",
                     "Referer": SITE_URL,
@@ -281,6 +300,12 @@ class AlertsEnergyApi:
                         ),
                     )
                 payload = await response.json()
+                has_next = (
+                    response.headers.get("X-Pagination-Has-Next", "false")
+                    .strip()
+                    .lower()
+                    == "true"
+                )
         except (ClientError, TimeoutError, ValueError) as err:
             raise AlertsEnergyApiError(
                 "Alerts Energy API returned invalid JSON"
@@ -295,7 +320,7 @@ class AlertsEnergyApi:
             not isinstance(item, dict) for item in payload
         ):
             raise AlertsEnergyApiError("Unexpected response format", reason="invalid")
-        return [normalize_row(row) for row in payload]
+        return [normalize_row(row) for row in payload], has_next
 
     async def _async_get_territories(self, parent: str | None) -> list[Territory]:
         """Validate directory records and their parent before offering choices."""
