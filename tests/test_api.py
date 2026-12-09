@@ -1,5 +1,6 @@
 """Transport and public queue contract regressions."""
 
+import re
 from copy import deepcopy
 from datetime import timedelta
 
@@ -23,7 +24,7 @@ async def test_dynamic_queues(hass, aioclient_mock, public_rows):
 
 async def test_paginated_queues(hass, aioclient_mock, public_rows):
     aioclient_mock.get(
-        API_URL,
+        re.compile(rf"^{re.escape(API_URL)}$"),
         json=public_rows[:1],
         headers={"X-Pagination-Has-Next": "true"},
     )
@@ -46,7 +47,7 @@ async def test_paginated_queues(hass, aioclient_mock, public_rows):
 @pytest.mark.parametrize("status", [429, 500])
 async def test_paginated_request_failure(hass, aioclient_mock, public_rows, status):
     aioclient_mock.get(
-        API_URL,
+        re.compile(rf"^{re.escape(API_URL)}$"),
         json=public_rows[:1],
         headers={"X-Pagination-Has-Next": "true"},
     )
@@ -66,8 +67,9 @@ async def test_paginated_request_failure(hass, aioclient_mock, public_rows, stat
 async def test_pagination_limit(hass, aioclient_mock, public_rows):
     for page in range(1, 101):
         url = API_URL if page == 1 else f"{API_URL}?page={page}"
+        url_pattern = re.compile(rf"^{re.escape(url)}$")
         aioclient_mock.get(
-            url,
+            url_pattern,
             json=public_rows,
             headers={"X-Pagination-Has-Next": "true"},
         )
@@ -95,7 +97,7 @@ async def test_paginated_failure_preserves_cache(
 
     aioclient_mock.clear_requests()
     aioclient_mock.get(
-        API_URL,
+        re.compile(rf"^{re.escape(API_URL)}$"),
         json=public_rows[:1],
         headers={"X-Pagination-Has-Next": "true"},
     )
